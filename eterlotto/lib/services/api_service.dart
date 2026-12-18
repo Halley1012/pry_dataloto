@@ -2859,14 +2859,22 @@ class ApiService {
     return data['success'] == true && data['is_premium'] == true;
   }
 
-  static Future<Map<String, dynamic>?> getAppConfig() async {
+  static Future<Map<String, dynamic>?> getAppConfig({
+    Duration timeout = const Duration(seconds: 3),
+  }) async {
     try {
       final response = await http
           .get(Uri.parse('$baseUrl/metadata/app-config'))
-          .timeout(const Duration(seconds: 3));
+          .timeout(timeout);
 
       if (response.statusCode == 200) {
-        return json.decode(response.body);
+        final decoded = json.decode(response.body);
+        if (decoded is Map<String, dynamic>) {
+          return decoded;
+        }
+        if (decoded is Map) {
+          return Map<String, dynamic>.from(decoded);
+        }
       }
     } catch (_) {}
     return null;

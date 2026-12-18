@@ -97,7 +97,10 @@ class EterlottoApp extends StatelessWidget {
           builder: (context, _) {
             return MaterialApp(
             navigatorKey: navigatorKey,
-            navigatorObservers: [ScreenSecurityHelper.navigatorObserver],
+            navigatorObservers: [
+              ScreenSecurityHelper.navigatorObserver,
+              appRouteObserver,
+            ],
             debugShowCheckedModeBanner: false,
             initialRoute: '/splash',
             title: 'Eterlotto',
@@ -318,14 +321,17 @@ class _AdLifecycleBridgeState extends State<_AdLifecycleBridge>
       final subscription = context.read<SubscriptionProvider>();
       AdService.instance.onAppForegrounded(
         isPremium: subscription.isPremium,
+        isSubscriptionStatusResolved:
+            subscription.isSubscriptionStatusResolved,
       );
     });
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    // No contamos AppLifecycleState.inactive como salida de la app (diálogos del
+    // sistema, Google Play Billing, permisos o selector de compartir).
     if (state == AppLifecycleState.paused ||
-        state == AppLifecycleState.inactive ||
         state == AppLifecycleState.hidden) {
       AdService.instance.onAppBackgrounded();
       return;
@@ -333,8 +339,11 @@ class _AdLifecycleBridgeState extends State<_AdLifecycleBridge>
 
     if (state == AppLifecycleState.resumed) {
       final subscription = context.read<SubscriptionProvider>();
+      if (!subscription.isSubscriptionStatusResolved) return;
       AdService.instance.onAppForegrounded(
         isPremium: subscription.isPremium,
+        isSubscriptionStatusResolved:
+            subscription.isSubscriptionStatusResolved,
       );
     }
   }
@@ -342,6 +351,7 @@ class _AdLifecycleBridgeState extends State<_AdLifecycleBridge>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    AdService.instance.dispose();
     super.dispose();
   }
 

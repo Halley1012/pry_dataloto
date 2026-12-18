@@ -1,6 +1,7 @@
 from app.core import config
 from fastapi import APIRouter, Depends, Header, HTTPException
 from typing import List, Optional
+import os
 import secrets
 import logging
 from threading import Lock
@@ -194,7 +195,17 @@ def invalidate_dynamic_cache(
     }
 
 
-import os
+def _env_bool(name: str, default: bool = True) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    cleaned = raw.strip().lower()
+    if cleaned in {"1", "true", "yes", "on"}:
+        return True
+    if cleaned in {"0", "false", "no", "off"}:
+        return False
+    return default
+
 
 @router.get("/metadata/app-config")
 def get_app_config():
@@ -203,9 +214,29 @@ def get_app_config():
     except (ValueError, TypeError):
         min_build = 22
 
+    ads_enabled = _env_bool("ADS_ENABLED", default=True)
+    ads_banners_enabled = ads_enabled and _env_bool("ADS_BANNERS_ENABLED", default=True)
+    ads_interstitials_enabled = ads_enabled and _env_bool(
+        "ADS_INTERSTITIALS_ENABLED",
+        default=True,
+    )
+    ads_app_open_enabled = ads_enabled and _env_bool(
+        "ADS_APP_OPEN_ENABLED",
+        default=True,
+    )
+    ads_rewarded_enabled = ads_enabled and _env_bool(
+        "ADS_REWARDED_ENABLED",
+        default=True,
+    )
+
     return {
         "success": True,
         "min_build_number": min_build,
         "store_url_android": config.STORE_URL_ANDROID,
         "store_url_ios": config.STORE_URL_IOS,
+        "ads_enabled": ads_enabled,
+        "ads_banners_enabled": ads_banners_enabled,
+        "ads_interstitials_enabled": ads_interstitials_enabled,
+        "ads_app_open_enabled": ads_app_open_enabled,
+        "ads_rewarded_enabled": ads_rewarded_enabled,
     }

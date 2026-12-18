@@ -104,6 +104,7 @@ class _HomeScreenState extends State<HomeScreen>
   late final Animation<double> _welcomeWaveAngle;
   bool _hasPlayedWelcomeWave = false;
   Timer? _rewardPassTicker;
+  bool _rewardDialogOpen = false;
   bool _backendRewardDialogOpen = false;
 
   @override
@@ -174,14 +175,25 @@ class _HomeScreenState extends State<HomeScreen>
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
+        final subscription = context.read<SubscriptionProvider>();
         // Mostrar el consentimiento sólo después de llegar al Home.
         // AdService impide repetir la solicitud dentro de esta ejecución.
-        // Los anuncios siguen bloqueados hasta que UMP los autorice.
-        unawaited(AdService.instance.initialize());
+        // Los anuncios siguen bloqueados hasta confirmar kill-switch, UMP y VIP.
         unawaited(
-          context
-              .read<SubscriptionProvider>()
-              .hydrateAndRefreshSubscriptionStatus(),
+          AdService.instance.initialize(
+            isPremium: subscription.isPremium,
+            isSubscriptionStatusResolved:
+                subscription.isSubscriptionStatusResolved,
+          ),
+        );
+        unawaited(
+          subscription.hydrateAndRefreshSubscriptionStatus().whenComplete(() {
+            AdService.instance.syncSubscriptionStatus(
+              isPremium: subscription.isPremium,
+              isSubscriptionStatusResolved:
+                  subscription.isSubscriptionStatusResolved,
+            );
+          }),
         );
         context.read<NotificationProvider>().fetchNotifications();
         PushNotificationService.consumePendingNotificationNavigation();
@@ -252,13 +264,17 @@ class _HomeScreenState extends State<HomeScreen>
       await _openBackendRewardDialog();
       return;
     }
+    if (_rewardDialogOpen) return;
+    _rewardDialogOpen = true;
     final adService = AdService.instance;
     final l10n = AppLocalizations.of(context)!;
     final active = adService.isRewardPassActive;
     final remaining = adService.rewardPassRemaining;
     final bankMinutes = adService.rewardBankMinutes;
 
-    final action = await showDialog<String>(
+    String? action;
+    try {
+      action = await showDialog<String>(
       context: context,
       builder: (ctx) {
         final title = active ? l10n.rewardPassActiveTitle : l10n.rewardPassTitle;
@@ -355,6 +371,9 @@ class _HomeScreenState extends State<HomeScreen>
         );
       },
     );
+    } finally {
+      _rewardDialogOpen = false;
+    }
 
     if (!mounted) return;
     if (action == 'watch') {
@@ -2010,8 +2029,10 @@ class _HomeScreenState extends State<HomeScreen>
       _loadedBottomTabs.add(index);
     });
 
-    final isPremium = context.read<SubscriptionProvider>().isPremium;
-    AdService.instance.recordValueAction(isPremium: isPremium);
+    final subscription = context.read<SubscriptionProvider>();
+    if (subscription.isSubscriptionStatusResolved) {
+      AdService.instance.recordValueAction(isPremium: subscription.isPremium);
+    }
   }
 
   Future<void> _restoreBottomNavLayout() async {
@@ -2462,7 +2483,11 @@ class _HomeScreenState extends State<HomeScreen>
         backgroundColor: AppColors.blackfondo,
         bottomNavigationBar: Column(
           mainAxisSize: MainAxisSize.min,
-          children: [const BannerAdWidget(), _buildBottomNavBar()],
+          children: [
+            const BannerAdWidget(showHeader: false, useBottomSafeArea: false),
+            const SizedBox(height: 12),
+            _buildBottomNavBar(),
+          ],
         ),
         body: IndexedStack(
           index: _selectedIndex,
@@ -2719,7 +2744,7 @@ class _HomeScreenState extends State<HomeScreen>
         );
         final currentY = pos.dy.clamp(
           10.0,
-          (maxH - flagHitSize - 10.0).clamp(10.0, double.infinity),
+          (maxH - flagHitSize - 28.0).clamp(10.0, double.infinity),
         );
 
         return Positioned(
@@ -2779,7 +2804,7 @@ class _HomeScreenState extends State<HomeScreen>
         );
         final currentY = position.dy.clamp(
           10.0,
-          (maxH - avatarSize - 10.0).clamp(10.0, double.infinity),
+          (maxH - avatarSize - 28.0).clamp(10.0, double.infinity),
         );
 
         return Positioned(

@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
+final RouteObserver<ModalRoute<void>> appRouteObserver =
+    RouteObserver<ModalRoute<void>>();
 
 /// Push notifications always open above Home, including a resumed session.
 void openNotificationsAboveHome(NavigatorState navigator) {

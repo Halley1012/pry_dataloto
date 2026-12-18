@@ -122,7 +122,7 @@ class RewardPassDialog extends StatelessWidget {
         ),
         // El regalo permite ganar más créditos incluso con un pase activo.
         TextButton.icon(
-          onPressed: status == null || demoAds
+          onPressed: loading || status == null || demoAds
               ? null
               : () => Navigator.pop(context, 'watch'),
           icon: const Icon(

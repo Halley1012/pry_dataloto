@@ -544,15 +544,6 @@ class _LoteriaScreenState extends State<LoteriaScreen>
       _bounceController.reset();
       _bounceController.forward();
     });
-
-    // 🎯 Monetización Inteligente: Cada 4 generaciones, evaluar anuncio intersticial
-    if (_generacionesCount % 4 == 0) {
-      final isPremium = context.read<SubscriptionProvider>().isSubscribed;
-      AdService.instance.showInterstitialAd(
-        isPremium: isPremium,
-        ignoreThreshold: true,
-      );
-    }
   }
 
   Future<void> _guardarJugada(AppLocalizations? l10n) async {
@@ -769,9 +760,13 @@ class _LoteriaScreenState extends State<LoteriaScreen>
 
         // Ya no se fuerza un interstitial inmediatamente al guardar.
         // Guardar cuenta como acción de valor y AdService decide si corresponde
-        // mostrar publicidad según cooldown, sesión y estado Premium.
-        final isPremium = context.read<SubscriptionProvider>().isSubscribed;
-        AdService.instance.recordValueAction(isPremium: isPremium);
+        // mostrar publicidad según cooldown, sesión y estado Premium resuelto.
+        final subscription = context.read<SubscriptionProvider>();
+        if (subscription.isSubscriptionStatusResolved) {
+          AdService.instance.recordValueAction(
+            isPremium: subscription.isSubscribed,
+          );
+        }
       }
     } catch (_) {
       if (mounted) {
@@ -1089,7 +1084,7 @@ class _LoteriaScreenState extends State<LoteriaScreen>
 
     return Scaffold(
       backgroundColor: const Color(0xFF121212),
-      bottomNavigationBar: const BannerAdWidget(),
+      bottomNavigationBar: const BannerAdWidget(showHeader: false),
       body: SafeArea(
         child: RefreshIndicator(
           color: AppColors.yellow,
@@ -1345,7 +1340,7 @@ class _LoteriaScreenState extends State<LoteriaScreen>
   }
 
   void _navigateToEstadisticas() {
-    final isPremium = context.read<SubscriptionProvider>().isSubscribed;
+    final subscription = context.read<SubscriptionProvider>();
 
     void goToScreen() {
       if (!mounted) return;
@@ -1361,8 +1356,13 @@ class _LoteriaScreenState extends State<LoteriaScreen>
       );
     }
 
+    if (!subscription.isSubscriptionStatusResolved) {
+      goToScreen();
+      return;
+    }
+
     AdService.instance.showInterstitialAd(
-      isPremium: isPremium,
+      isPremium: subscription.isSubscribed,
       onAdClosed: goToScreen,
     );
   }
@@ -2295,10 +2295,11 @@ class _LoteriaScreenState extends State<LoteriaScreen>
       padding: const EdgeInsets.only(top: 14.0),
       child: InkWell(
         onTap: () {
-          final isPremium = context.read<SubscriptionProvider>().isSubscribed;
+          final subscription = context.read<SubscriptionProvider>();
+          if (!subscription.isSubscriptionStatusResolved) return;
           AdService.instance.showRewardedFeatureGate(
             context: context,
-            isPremium: isPremium,
+            isPremium: subscription.isSubscribed,
             featureKey: "historico_resultados",
             featureTitle:
                 l10n?.historicoResultadosTitulo ?? "Histórico de Resultados",
