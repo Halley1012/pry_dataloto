@@ -14,10 +14,10 @@
         android:allowBackup="false"
         android:fullBackupContent="false">
 
-        <!-- Google AdMob App ID de producción -->
+        <!-- Google AdMob App ID inyectado según buildType (debug: prueba, release: producción) -->
         <meta-data
             android:name="com.google.android.gms.ads.APPLICATION_ID"
-            android:value="ca-app-pub-9637733995937134~5741323909"/>
+            android:value="${admobAppId}"/>
 
         <!-- Canal de notificaciones FCM por defecto -->
         <meta-data

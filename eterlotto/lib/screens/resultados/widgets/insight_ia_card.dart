@@ -480,18 +480,25 @@ class InsightIaCard extends StatelessWidget {
                     GestureDetector(
                       onTap: hasPrediction
                           ? () {
-                              final isPremium = context
-                                  .read<SubscriptionProvider>()
-                                  .isSubscribed;
+                              final subscription =
+                                  context.read<SubscriptionProvider>();
+                              if (!subscription.isSubscriptionStatusResolved) {
+                                return;
+                              }
                               AdService.instance.showRewardedFeatureGate(
                                 context: context,
-                                isPremium: isPremium,
+                                isPremium: subscription.isSubscribed,
                                 featureKey: "tendencias_ia",
                                 featureTitle: l10n.tendenciasIA,
                                 featureActionDescription:
                                     l10n.descripcionVideoInsight,
-                                onRewardGranted: () =>
-                                    _showProbablesDialog(context),
+                                onRewardGranted: () {
+                                  if (!context.mounted) return;
+                                  if (ModalRoute.of(context)?.isCurrent != true) {
+                                    return;
+                                  }
+                                  _showProbablesDialog(context);
+                                },
                               );
                             }
                           : null,

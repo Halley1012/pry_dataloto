@@ -16,6 +16,49 @@ import 'reward_verification.dart';
 import 'api_service.dart';
 import 'ad_load_diagnostics.dart';
 
+class RemoteAdConfig {
+  const RemoteAdConfig({
+    required this.adsEnabled,
+    required this.bannersEnabled,
+    required this.interstitialsEnabled,
+    required this.appOpenEnabled,
+    required this.rewardedEnabled,
+  });
+
+  final bool adsEnabled;
+  final bool bannersEnabled;
+  final bool interstitialsEnabled;
+  final bool appOpenEnabled;
+  final bool rewardedEnabled;
+
+  factory RemoteAdConfig.fromJson(Map<String, dynamic> json) {
+    bool parseFlag(String key, {required bool defaultValue}) {
+      final value = json[key];
+      if (value is bool) return value;
+      if (value is num) return value != 0;
+      if (value is String) {
+        final normalized = value.trim().toLowerCase();
+        if (normalized == 'true' || normalized == '1') return true;
+        if (normalized == 'false' || normalized == '0') return false;
+      }
+      return defaultValue;
+    }
+
+    final master = parseFlag('ads_enabled', defaultValue: true);
+    return RemoteAdConfig(
+      adsEnabled: master,
+      bannersEnabled:
+          master && parseFlag('ads_banners_enabled', defaultValue: true),
+      interstitialsEnabled:
+          master && parseFlag('ads_interstitials_enabled', defaultValue: true),
+      appOpenEnabled:
+          master && parseFlag('ads_app_open_enabled', defaultValue: true),
+      rewardedEnabled:
+          master && parseFlag('ads_rewarded_enabled', defaultValue: true),
+    );
+  }
+}
+
 class AdService {
   AdService._();
   static final AdService instance = AdService._();
@@ -27,36 +70,78 @@ class AdService {
     defaultValue: false,
   );
 
-  // Debug siempre usa IDs oficiales de prueba.
+  // Debug y Profile siempre usan IDs oficiales de prueba.
   // Release usa AdMob real salvo que se compile con:
   // --dart-define=ADS_USE_TEST_IDS=true
-  static bool get isTestMode => kDebugMode || _forceTestAds;
+  static bool get isTestMode => !kReleaseMode || _forceTestAds;
 
-  // DEV SSV: a unit owned by this app, requested ONLY on registered test devices.
-  // Shared Google demo units have no callback URL configurable for our server.
+  // DEV SSV: unidad propia opcional SOLO cuando se pasa explícitamente por
+  // --dart-define-from-file junto con ALLOW_SSV_DEV_AD_UNIT=true y
+  // ADMOB_TEST_DEVICE_IDS del dispositivo físico de pruebas.
+  static const bool _allowSsvDevAdUnit = bool.fromEnvironment(
+    'ALLOW_SSV_DEV_AD_UNIT',
+    defaultValue: false,
+  );
   static const String _ssvDevAdUnitId = String.fromEnvironment(
     'REWARDS_SSV_DEV_AD_UNIT_ID',
-    defaultValue: 'ca-app-pub-9637733995937134/1080827469',
+    defaultValue: '',
   );
-  // Hash AdMob del teléfono DEV, no una credencial. Conserva el modo de
-  // prueba también al ejecutar desde el IDE sin --dart-define-from-file.
-  // Otro equipo puede sustituirlo con ADMOB_TEST_DEVICE_IDS.
   static const String _adMobTestDeviceIds = String.fromEnvironment(
     'ADMOB_TEST_DEVICE_IDS',
-    defaultValue: '946343FC3F891EC0159FC883850B7850',
+    defaultValue: '',
   );
-  static List<String> get _testDeviceIds => AppConfig.isProduction
-      ? const <String>[]
-      : _adMobTestDeviceIds.split(',')
-      .map((id) => id.trim()).where((id) => id.isNotEmpty).toList();
-  static bool get _useSsvDevAdUnit => AppConfig.isDevelopment && useBackendRewards &&
-      _ssvDevAdUnitId.trim().isNotEmpty && _testDeviceIds.isNotEmpty;
+  static List<String> get _testDeviceIds =>
+      (kReleaseMode && AppConfig.isProduction)
+          ? const <String>[]
+          : _adMobTestDeviceIds
+              .split(',')
+              .map((id) => id.trim())
+              .where((id) => id.isNotEmpty)
+              .toList();
+  static bool get _useSsvDevAdUnit =>
+      AppConfig.isDevelopment &&
+      useBackendRewards &&
+      _allowSsvDevAdUnit &&
+      _ssvDevAdUnitId.trim().isNotEmpty &&
+      _testDeviceIds.isNotEmpty;
   static bool get backendUsesDemoAds => rewardedAdUnitId
       .startsWith('ca-app-pub-3940256099942544/');
 
   @visibleForTesting
   static List<String> get rewardedTestDeviceIds =>
       List<String>.unmodifiable(_testDeviceIds);
+
+  @visibleForTesting
+  static String resolveRewardedAdUnitId({
+    required bool isAndroid,
+    required bool isReleaseMode,
+    required bool forceTestAds,
+    required bool isProductionEnv,
+    required bool backendRewardsEnabled,
+    required bool allowSsvDevUnit,
+    required String ssvDevAdUnitId,
+    required List<String> testDeviceIds,
+  }) {
+    final testMode = !isReleaseMode || forceTestAds;
+    if (testMode) {
+      final trimmedDevUnit = ssvDevAdUnitId.trim();
+      final canUseSsvDevUnit = !isProductionEnv &&
+          backendRewardsEnabled &&
+          allowSsvDevUnit &&
+          trimmedDevUnit.isNotEmpty &&
+          testDeviceIds.isNotEmpty;
+      if (canUseSsvDevUnit) {
+        return trimmedDevUnit;
+      }
+      return isAndroid ? _testAndroidRewardedId : _testIosRewardedId;
+    }
+
+    if (backendRewardsEnabled && !isProductionEnv) {
+      return isAndroid ? _testAndroidRewardedId : _testIosRewardedId;
+    }
+
+    return isAndroid ? _prodAndroidRewardedId : _prodIosRewardedId;
+  }
 
   // 🛡️ Simulación GDPR europea ÚNICAMENTE para compilaciones de prueba.
   // No se habilita en un release normal, aunque alguien configure UMP_DEBUG_EEA.
@@ -99,7 +184,7 @@ class AdService {
 
   /// ID de Banner según plataforma y modo
   static String get bannerAdUnitId {
-    if (isTestMode || kDebugMode) {
+    if (isTestMode) {
       return Platform.isAndroid ? _testAndroidBannerId : _testIosBannerId;
     }
     return Platform.isAndroid ? _prodAndroidBannerId : _prodIosBannerId;
@@ -107,32 +192,31 @@ class AdService {
 
   /// ID de Intersticial según plataforma y modo
   static String get interstitialAdUnitId {
-    if (isTestMode || kDebugMode) {
+    if (isTestMode) {
       return Platform.isAndroid ? _testAndroidInterstitialId : _testIosInterstitialId;
     }
     return Platform.isAndroid ? _prodAndroidInterstitialId : _prodIosInterstitialId;
   }
 
-  /// ID de Anuncio Recompensado según plataforma y modo
-  static String get rewardedAdUnitId {
-    final isAndroid = defaultTargetPlatform == TargetPlatform.android;
-    if (useBackendRewards) {
-      if (AppConfig.isProduction) {
-        return isAndroid ? _prodAndroidRewardedId : _prodIosRewardedId;
-      }
-      if (_useSsvDevAdUnit) return _ssvDevAdUnitId.trim();
-      return isAndroid ? _testAndroidRewardedId : _testIosRewardedId;
-    }
-    if (isTestMode || kDebugMode) {
-      return isAndroid ? _testAndroidRewardedId : _testIosRewardedId;
-    }
-    return isAndroid ? _prodAndroidRewardedId : _prodIosRewardedId;
-  }
+  /// ID de Anuncio Recompensado según plataforma y modo.
+  /// Evalúa modo prueba / !kReleaseMode antes de useBackendRewards o ENV=prd
+  /// para garantizar que debug/profile o ADS_USE_TEST_IDS=true nunca soliciten
+  /// la unidad de producción.
+  static String get rewardedAdUnitId => resolveRewardedAdUnitId(
+        isAndroid: defaultTargetPlatform == TargetPlatform.android,
+        isReleaseMode: kReleaseMode,
+        forceTestAds: _forceTestAds,
+        isProductionEnv: AppConfig.isProduction,
+        backendRewardsEnabled: useBackendRewards,
+        allowSsvDevUnit: _allowSsvDevAdUnit,
+        ssvDevAdUnitId: _ssvDevAdUnitId,
+        testDeviceIds: _testDeviceIds,
+      );
 
 
   /// ID de App Open según plataforma y modo
   static String get appOpenAdUnitId {
-    if (isTestMode || kDebugMode) {
+    if (isTestMode) {
       return Platform.isAndroid ? _testAndroidAppOpenId : _testIosAppOpenId;
     }
     return Platform.isAndroid ? _prodAndroidAppOpenId : _prodIosAppOpenId;
@@ -140,19 +224,47 @@ class AdService {
 
   bool _isInitialized = false;
   bool _canRequestAds = false;
+  bool _consentAttemptedThisLaunch = false;
+  bool _hasInitializedSessionClock = false;
+  bool _isPremiumUser = false;
+  bool _isSubscriptionStatusResolved = false;
+
+  // Kill-switch remoto obtenido desde GET /metadata/app-config.
+  // Comportamiento fail-closed: mientras no exista confirmación remota del
+  // servidor (por fallo de red/timeout) o si ads_enabled == false, no se
+  // inicializa MobileAds ni se solicitan/muestran anuncios.
+  RemoteAdConfig? _remoteAdConfig;
+
+  @visibleForTesting
+  Future<Map<String, dynamic>?> Function()? remoteConfigFetcher;
+
+  @visibleForTesting
+  void setRemoteAdConfigForTesting(RemoteAdConfig? config) {
+    _remoteAdConfig = config;
+  }
+
   // La solicitud de consentimiento ocurre una sola vez por ejecución,
   // incluso si el Home se vuelve a crear tras navegar o iniciar sesión.
   Future<void>? _initializationFuture;
   bool get isInitialized => _isInitialized;
-  bool get canRequestAds => _isInitialized && _canRequestAds;
+  bool get isRemoteConfigConfirmed => _remoteAdConfig != null;
+  bool get adsEnabled => _remoteAdConfig?.adsEnabled ?? false;
+  bool get bannersEnabled =>
+      adsEnabled && (_remoteAdConfig?.bannersEnabled ?? false);
+  bool get interstitialsEnabled =>
+      adsEnabled && (_remoteAdConfig?.interstitialsEnabled ?? false);
+  bool get appOpenEnabled =>
+      adsEnabled && (_remoteAdConfig?.appOpenEnabled ?? false);
+  bool get rewardedEnabled =>
+      adsEnabled && (_remoteAdConfig?.rewardedEnabled ?? false);
+  bool get canRequestAds => _isInitialized && _canRequestAds && adsEnabled;
 
-  // El Banner escucha este notifier para cargarse sólo cuando UMP ya permite
-  // solicitar anuncios.
+  // El Banner escucha este notifier para cargarse sólo cuando UMP y el
+  // kill-switch remoto permiten solicitar anuncios.
   final ValueNotifier<int> adsReadyRevision = ValueNotifier<int>(0);
 
   Future<bool> _requestConsentAndCheckAdsPermission() async {
     final completer = Completer<void>();
-    bool hadConsentError = false;
 
     // En pruebas: simula EEE sólo en un dispositivo registrado en UMP.
     // UMP decide el idioma de su formulario según el idioma del DISPOSITIVO;
@@ -176,20 +288,13 @@ class AdService {
       ConsentInformation.instance.requestConsentInfoUpdate(
         params,
         () {
-          ConsentForm.loadAndShowConsentFormIfRequired((formError) {
-            if (formError != null) {
-              hadConsentError = true;
-            }
+          ConsentForm.loadAndShowConsentFormIfRequired((_) {
             if (!completer.isCompleted) {
               completer.complete();
             }
           });
         },
-        (formError) {
-          // Si no hay mensaje GDPR configurado en AdMob Console o hay un fallo
-          // de red temporal en UMP, canRequestAds() devuelve false en una
-          // instalación limpia aunque el usuario no esté sujeto a GDPR.
-          hadConsentError = true;
+        (_) {
           if (!completer.isCompleted) {
             completer.complete();
           }
@@ -198,27 +303,16 @@ class AdService {
 
       await completer.future.timeout(
         const Duration(seconds: 6),
-        onTimeout: () {
-          hadConsentError = true;
-        },
+        onTimeout: () {},
       );
     } catch (_) {
-      hadConsentError = true;
+      // Fail-closed: no asumimos permiso si UMP lanzó excepción o expiró.
     }
 
     try {
-      final canRequest = await ConsentInformation.instance.canRequestAds();
-      if (canRequest) return true;
-
-      final status = await ConsentInformation.instance.getConsentStatus();
-      // Si UMP falló por configuración/red o el consentimiento no es requerido
-      // en la región del usuario, permitimos inicializar AdMob normalmente.
-      if (hadConsentError || status != ConsentStatus.required) {
-        return true;
-      }
-      return false;
+      return await ConsentInformation.instance.canRequestAds();
     } catch (_) {
-      return true;
+      return false;
     }
   }
 
@@ -840,6 +934,9 @@ class AdService {
   static const Duration _minGapBetweenFullScreenAds = Duration(minutes: 10);
   static const Duration _appOpenMaxCacheDuration = Duration(hours: 4);
 
+  static const int _maxAdRetryAttempts = 3;
+  static const Duration _rewardedCooldown = Duration(seconds: 4);
+
   // Instancias de Anuncios
   InterstitialAd? _interstitialAd;
   Timer? _interstitialRetryTimer;
@@ -850,49 +947,158 @@ class AdService {
 
   RewardedAd? _rewardedAd;
   bool _isRewardedLoading = false;
+  int _rewardedRetryAttempt = 0;
+  int _rewardedLoadRevision = 0;
+  bool _rewardedInFlight = false;
+  DateTime? _lastRewardedEndedAt;
+  Timer? _rewardedCancelHintTimer;
+
+  bool get _isRewardedInCooldown {
+    final endedAt = _lastRewardedEndedAt;
+    if (endedAt == null) return false;
+    return DateTime.now().difference(endedAt) < _rewardedCooldown;
+  }
+
+  void _markRewardedEnded() {
+    _lastRewardedEndedAt = DateTime.now();
+  }
 
   AppOpenAd? _appOpenAd;
   bool _isAppOpenLoading = false;
   DateTime? _appOpenLoadedAt;
 
-  /// Inicializa privacidad + Google Mobile Ads una vez por ejecución.
-  /// Nunca solicita anuncios antes de que UMP lo permita.
-  Future<void> initialize() {
-    if (_isInitialized && _canRequestAds && _initializationFuture != null) {
-      return _initializationFuture!;
+  bool get _canPreloadAdsForCurrentUser =>
+      _isSubscriptionStatusResolved && !_isPremiumUser && !isRewardPassActive;
+
+  void syncSubscriptionStatus({
+    required bool isPremium,
+    required bool isSubscriptionStatusResolved,
+  }) {
+    _isPremiumUser = isPremium;
+    _isSubscriptionStatusResolved = isSubscriptionStatusResolved;
+    if (canRequestAds && _canPreloadAdsForCurrentUser) {
+      _preloadEnabledAdsIfEligible();
     }
+  }
+
+  void _preloadEnabledAdsIfEligible() {
+    if (!canRequestAds || !_canPreloadAdsForCurrentUser) return;
+    if (interstitialsEnabled) {
+      loadInterstitialAd();
+    }
+    if (rewardedEnabled) {
+      loadRewardedAd();
+    }
+    if (appOpenEnabled) {
+      loadAppOpenAd();
+    }
+  }
+
+  Future<RemoteAdConfig?> _fetchRemoteAdConfig() async {
+    final fetcher = remoteConfigFetcher ??
+        () => ApiService.getAppConfig(timeout: const Duration(seconds: 3));
+    try {
+      final raw = await fetcher();
+      if (raw == null) return null;
+      return RemoteAdConfig.fromJson(raw);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Inicializa kill-switch remoto + privacidad UMP + Google Mobile Ads una vez
+  /// por ejecución. Nunca solicita anuncios antes de confirmar `ads_enabled` en
+  /// el servidor y que UMP lo permita. Tampoco precarga anuncios si el usuario
+  /// es VIP o su estado de suscripción aún no está resuelto.
+  Future<void> initialize({
+    bool? isPremium,
+    bool? isSubscriptionStatusResolved,
+  }) {
+    if (isPremium != null) {
+      _isPremiumUser = isPremium;
+    }
+    if (isSubscriptionStatusResolved != null) {
+      _isSubscriptionStatusResolved = isSubscriptionStatusResolved;
+    }
+
+    if (_isInitialized && _canRequestAds && adsEnabled) {
+      _preloadEnabledAdsIfEligible();
+      return Future<void>.value();
+    }
+
+    // Si el servidor confirmó explícitamente el kill-switch apagado, no
+    // inicializamos MobileAds ni reintentamos en cada pantalla.
+    if (_remoteAdConfig != null && !adsEnabled) {
+      return Future<void>.value();
+    }
+
+    // Si UMP ya corrió en esta ejecución y no autorizó anuncios, no relanzamos
+    // el formulario ni reseteamos _sessionStartTime desde otras pantallas.
+    if (_consentAttemptedThisLaunch && !_canRequestAds) {
+      return Future<void>.value();
+    }
+
     final inFlight = _initializationFuture;
     if (inFlight != null) return inFlight;
 
     final future = _initializeOnce();
     _initializationFuture = future;
     return future.whenComplete(() {
-      if (!_isInitialized || !_canRequestAds) {
+      if (identical(_initializationFuture, future)) {
         _initializationFuture = null;
       }
     });
   }
 
   Future<void> _initializeOnce() async {
-    _sessionStartTime = DateTime.now();
-    _sessionInterstitialShownCount = 0;
-    _actionCounter = 0;
-    _lastInterstitialShownAt = null;
+    if (_remoteAdConfig == null) {
+      _remoteAdConfig = await _fetchRemoteAdConfig();
+    }
 
-    if (_isInitialized && _canRequestAds) return;
+    // Fail-closed: si el backend respondió ads_enabled=false o falló/expiró la
+    // consulta inicial sin confirmación previa, no inicializamos MobileAds ni
+    // precargamos/mostramos anuncios.
+    if (!adsEnabled) {
+      _canRequestAds = false;
+      adsReadyRevision.value++;
+      return;
+    }
+
+    if (!_hasInitializedSessionClock) {
+      _sessionStartTime = DateTime.now();
+      _sessionInterstitialShownCount = 0;
+      _actionCounter = 0;
+      _lastInterstitialShownAt = null;
+      _hasInitializedSessionClock = true;
+    }
+
+    if (_isInitialized && _canRequestAds) {
+      _preloadEnabledAdsIfEligible();
+      return;
+    }
 
     if (useBackendRewards) {
       debugPrint('[REWARDS] SSV ${AppConfig.environment}: unidad=$rewardedAdUnitId; '
           'dispositivos de prueba=${_testDeviceIds.length}');
     }
-    if (_useSsvDevAdUnit) {
-      await MobileAds.instance.updateRequestConfiguration(
-        RequestConfiguration(testDeviceIds: _testDeviceIds),
-      );
+
+    // Registrar testDeviceIds siempre que existan ANTES de MobileAds.initialize()
+    // para proteger todos los formatos, no solo el flujo SSV.
+    if (_testDeviceIds.isNotEmpty) {
+      try {
+        await MobileAds.instance.updateRequestConfiguration(
+          RequestConfiguration(testDeviceIds: _testDeviceIds),
+        );
+      } catch (_) {}
     }
 
     try {
-      _canRequestAds = await _requestConsentAndCheckAdsPermission();
+      if (!_consentAttemptedThisLaunch) {
+        _consentAttemptedThisLaunch = true;
+        _canRequestAds = await _requestConsentAndCheckAdsPermission();
+      } else {
+        _canRequestAds = await ConsentInformation.instance.canRequestAds();
+      }
 
       if (!_canRequestAds) {
         adsReadyRevision.value++;
@@ -906,25 +1112,13 @@ class AdService {
 
       adsReadyRevision.value++;
 
-      // Precargar anuncios sólo cuando ya se pueden solicitar.
-      loadInterstitialAd();
-      loadRewardedAd();
-      loadAppOpenAd();
+      // Precargar sólo cuando el kill-switch, UMP y el estado VIP resuelto lo permiten.
+      _preloadEnabledAdsIfEligible();
     } catch (_) {
-      try {
-        if (!_isInitialized) {
-          await MobileAds.instance.initialize();
-          _isInitialized = true;
-        }
-        _canRequestAds = true;
-        adsReadyRevision.value++;
-        loadInterstitialAd();
-        loadRewardedAd();
-        loadAppOpenAd();
-      } catch (_) {
-        _canRequestAds = false;
-        adsReadyRevision.value++;
-      }
+      // Fail-closed: ante cualquier error en UMP o inicialización del SDK no
+      // forzamos _canRequestAds = true.
+      _canRequestAds = false;
+      adsReadyRevision.value++;
     }
   }
 
@@ -942,6 +1136,10 @@ class AdService {
   }
 
   void onAppBackgrounded() {
+    _interstitialRetryTimer?.cancel();
+    _interstitialRetryTimer = null;
+    _rewardedRetryTimer?.cancel();
+    _rewardedRetryTimer = null;
     // Un Rewarded/Interstitial/AppOpen también pausa la Activity de Android.
     // Esa pausa NO debe contarse como si el usuario hubiera abandonado Eterlotto.
     if (_isFullScreenAdShowing || !_appOpenEligible) return;
@@ -951,19 +1149,24 @@ class AdService {
   /// Se llama al volver al primer plano. No muestra App Open en el cold start.
   /// En producción exige una ausencia real (15 min), un cooldown amplio (4 h)
   /// y como máximo un App Open por sesión.
-  void onAppForegrounded({bool isPremium = false}) {
+  void onAppForegrounded({
+    bool isPremium = false,
+    bool isSubscriptionStatusResolved = true,
+  }) {
     final now = DateTime.now();
 
     if (!_hasCompletedColdStart) {
       _hasCompletedColdStart = true;
       _backgroundedAt = null;
-      loadAppOpenAd();
+      if (isSubscriptionStatusResolved && !isPremium && !isRewardPassActive) {
+        loadAppOpenAd();
+      }
       return;
     }
 
     // Nunca mostramos App Open antes de que el usuario haya entrado realmente
     // a la experiencia autenticada (Home y pantallas derivadas).
-    if (!_appOpenEligible) {
+    if (!_appOpenEligible || !appOpenEnabled) {
       _backgroundedAt = null;
       return;
     }
@@ -1011,7 +1214,7 @@ class AdService {
   }
 
   void loadAppOpenAd() {
-    if (!canRequestAds || _appOpenAd != null || _isAppOpenLoading) return;
+    if (!canRequestAds || !appOpenEnabled || _appOpenAd != null || _isAppOpenLoading) return;
     _isAppOpenLoading = true;
 
     AppOpenAd.load(
@@ -1033,7 +1236,8 @@ class AdService {
   }
 
   bool showAppOpenAdIfAvailable({bool isPremium = false}) {
-    if (!_appOpenEligible ||
+    if (!appOpenEnabled ||
+        !_appOpenEligible ||
         _appOpenShownThisSession ||
         isPremium ||
         isRewardPassActive ||
@@ -1085,7 +1289,14 @@ class AdService {
       },
     );
 
-    ad.show();
+    try {
+      ad.show();
+    } catch (_) {
+      ad.dispose();
+      _markFullScreenClosed();
+      loadAppOpenAd();
+      return false;
+    }
     return true;
   }
 
@@ -1095,7 +1306,7 @@ class AdService {
 
   /// Precargar anuncio intersticial en segundo plano
   void loadInterstitialAd() {
-    if (!canRequestAds) return;
+    if (!canRequestAds || !interstitialsEnabled) return;
     if (_interstitialAd != null || _isInterstitialLoading) return;
     _interstitialRetryTimer?.cancel();
     _interstitialRetryTimer = null;
@@ -1149,16 +1360,17 @@ class AdService {
           _isInterstitialLoading = false;
           _interstitialAd = null;
           logAdLoadFailure('interstitial', error);
-          // A failed preload must recover without waiting for the next action.
-          // Only preload here; showing remains subject to the existing rules.
-          _interstitialRetryAttempt =
-              (_interstitialRetryAttempt + 1).clamp(1, 4);
-          final seconds = 15 * (1 << (_interstitialRetryAttempt - 1));
-          _interstitialRetryTimer?.cancel();
-          _interstitialRetryTimer = Timer(Duration(seconds: seconds), () {
-            _interstitialRetryTimer = null;
-            loadInterstitialAd();
-          });
+          // A failed preload recovers with bounded exponential backoff
+          // (15s -> 30s -> 60s, max 3 retries) without infinite request loops.
+          if (_interstitialRetryAttempt < _maxAdRetryAttempts) {
+            _interstitialRetryAttempt++;
+            final seconds = 15 * (1 << (_interstitialRetryAttempt - 1));
+            _interstitialRetryTimer?.cancel();
+            _interstitialRetryTimer = Timer(Duration(seconds: seconds), () {
+              _interstitialRetryTimer = null;
+              loadInterstitialAd();
+            });
+          }
         },
       ),
     );
@@ -1174,7 +1386,7 @@ class AdService {
     bool isPremium = false,
     VoidCallback? onAdClosed,
   }) {
-    if (isPremium || isRewardPassActive) {
+    if (!interstitialsEnabled || isPremium || isRewardPassActive) {
       onAdClosed?.call();
       return false;
     }
@@ -1200,7 +1412,10 @@ class AdService {
     bool ignoreThreshold = false,
     VoidCallback? onAdClosed,
   }) {
-    if (isPremium || isRewardPassActive || !_canShowAnotherFullScreenAd()) {
+    if (!interstitialsEnabled ||
+        isPremium ||
+        isRewardPassActive ||
+        !_canShowAnotherFullScreenAd()) {
       onAdClosed?.call();
       return false;
     }
@@ -1240,12 +1455,26 @@ class AdService {
       }
     }
 
-    if (_interstitialAd != null) {
+    final ad = _interstitialAd;
+    if (ad != null) {
       // Un intersticial mostrado satisface el umbral global, incluso cuando
       // fue solicitado por una transición explícita (ignoreThreshold=true).
+      // Consumo síncrono anti-doble-disparo antes de ad.show().
+      _interstitialAd = null;
+      _isFullScreenAdShowing = true;
       _actionCounter = 0;
       _currentOnClosedCallback = onAdClosed;
-      _interstitialAd!.show();
+      try {
+        ad.show();
+      } catch (_) {
+        ad.dispose();
+        _markFullScreenClosed();
+        final callback = _currentOnClosedCallback;
+        _currentOnClosedCallback = null;
+        callback?.call();
+        loadInterstitialAd();
+        return false;
+      }
       return true;
     } else {
       loadInterstitialAd();
@@ -1304,12 +1533,16 @@ class AdService {
   Timer? _rewardedRetryTimer;
 
   /// Precargar anuncio recompensado en segundo plano
-  void loadRewardedAd() {
-    if (!canRequestAds) return;
+  void loadRewardedAd({bool resetRetries = false}) {
+    if (!canRequestAds || !rewardedEnabled) return;
+    if (resetRetries) {
+      _rewardedRetryAttempt = 0;
+    }
     if (_rewardedAd != null || _isRewardedLoading) return;
     _rewardedRetryTimer?.cancel();
     _rewardedRetryTimer = null;
     _isRewardedLoading = true;
+    final loadRevision = ++_rewardedLoadRevision;
     final completer = Completer<RewardedAd?>();
     _rewardedLoadCompleter = completer;
 
@@ -1318,8 +1551,13 @@ class AdService {
       request: const AdRequest(),
       rewardedAdLoadCallback: RewardedAdLoadCallback(
         onAdLoaded: (ad) {
+          if (loadRevision != _rewardedLoadRevision) {
+            ad.dispose();
+            return;
+          }
           _rewardedAd = ad;
           _isRewardedLoading = false;
+          _rewardedRetryAttempt = 0;
           if (!completer.isCompleted) {
             completer.complete(ad);
           }
@@ -1327,24 +1565,33 @@ class AdService {
             _rewardedLoadCompleter = null;
           }
         },
-        onAdFailedToLoad: (_) {
+        onAdFailedToLoad: (error) {
+          if (loadRevision != _rewardedLoadRevision) return;
           _isRewardedLoading = false;
           _rewardedAd = null;
+          logAdLoadFailure('rewarded', error);
           if (!completer.isCompleted) {
             completer.complete(null);
           }
           if (identical(_rewardedLoadCompleter, completer)) {
             _rewardedLoadCompleter = null;
           }
-          // En producción el inventario real puede tardar o fallar de forma
-          // intermitente al iniciar o entre vídeos consecutivos; reintentamos
-          // en segundo plano para tener el siguiente vídeo listo.
-          _rewardedRetryTimer?.cancel();
-          _rewardedRetryTimer = Timer(const Duration(seconds: 5), () {
-            if (_rewardedAd == null && !_isRewardedLoading && canRequestAds) {
-              loadRewardedAd();
-            }
-          });
+          // Backoff exponencial acotado (15s -> 30s -> 60s, máx. 3 reintentos)
+          // para evitar bucles infinitos de peticiones ante NO_FILL o sin red.
+          if (_rewardedRetryAttempt < _maxAdRetryAttempts) {
+            _rewardedRetryAttempt++;
+            final seconds = 15 * (1 << (_rewardedRetryAttempt - 1));
+            _rewardedRetryTimer?.cancel();
+            _rewardedRetryTimer = Timer(Duration(seconds: seconds), () {
+              _rewardedRetryTimer = null;
+              if (_rewardedAd == null &&
+                  !_isRewardedLoading &&
+                  canRequestAds &&
+                  rewardedEnabled) {
+                loadRewardedAd();
+              }
+            });
+          }
         },
       ),
     );
@@ -1379,7 +1626,7 @@ class AdService {
     Future<RewardedAd?> load() async {
       if (!canRequestAds) await initialize();
       if (_rewardedAd != null) return _rewardedAd;
-      loadRewardedAd();
+      loadRewardedAd(resetRetries: true);
       return await _rewardedLoadCompleter?.future;
     }
     return load().timeout(const Duration(seconds: 6), onTimeout: () => null);
@@ -1405,35 +1652,50 @@ class AdService {
       );
       return;
     }
-    // Aseguramos haber resuelto el usuario de la sesión activa antes de
-    // evaluar isRewardPassActive o isFeatureUnlocked.
-    if (_rewardUserId == null || _rewardUserId!.isEmpty) {
-      await _ensureAuthenticatedRewardUserId();
-    }
-
-    // El pase global desbloquea todas las funciones; el vídeo de esta
-    // función permite volver a ella durante cinco minutos sin otro anuncio.
-    if (isPremium || isRewardPassActive ||
-        (featureKey != null && isFeatureUnlocked(featureKey))) {
+    if (isPremium) {
       if (context.mounted) onRewardGranted();
       return;
     }
 
-    // Evitar diálogos duplicados al pulsar varias veces el mismo botón.
-    if (!context.mounted || _rewardedGateDialogOpen || _isFullScreenAdShowing) {
+    // Bloqueo síncrono ANTES del primer await para evitar doble diálogo o
+    // disparo concurrente tras doble tap rápido.
+    if (!context.mounted ||
+        _rewardedGateDialogOpen ||
+        _rewardedInFlight ||
+        _isFullScreenAdShowing ||
+        _isRewardedInCooldown) {
       return;
     }
     _rewardedGateDialogOpen = true;
 
-    // Si aún no hay vídeo precargado, iniciamos la carga mientras el usuario
-    // lee el diálogo.
-    if (_rewardedAd == null && !_isRewardedLoading) {
-      loadRewardedAd();
-    }
-
-    // Mostrar diálogo explicativo al usuario
     bool? proceed;
     try {
+      // Aseguramos haber resuelto el usuario de la sesión activa antes de
+      // evaluar isRewardPassActive o isFeatureUnlocked.
+      if (_rewardUserId == null || _rewardUserId!.isEmpty) {
+        await _ensureAuthenticatedRewardUserId();
+      }
+      if (!context.mounted) return;
+
+      // El pase global desbloquea todas las funciones; el vídeo de esta
+      // función permite volver a ella durante cinco minutos sin otro anuncio.
+      if (isRewardPassActive ||
+          (featureKey != null && isFeatureUnlocked(featureKey))) {
+        onRewardGranted();
+        return;
+      }
+
+      if (!rewardedEnabled) {
+        return;
+      }
+
+      // Si aún no hay vídeo precargado, iniciamos la carga mientras el usuario
+      // lee el diálogo.
+      if (_rewardedAd == null && !_isRewardedLoading) {
+        loadRewardedAd(resetRetries: true);
+      }
+
+      // Mostrar diálogo explicativo al usuario
       proceed = await showDialog<bool>(
       context: context,
       builder: (ctx) {
@@ -1499,7 +1761,7 @@ class AdService {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        AppLocalizations.of(context)!.rewardVideoAddsMinutes(rewardMinutesPerVideo),
+                        (l10n ?? AppLocalizations.of(ctx)!).rewardVideoAddsMinutes(rewardMinutesPerVideo),
                         style: GoogleFonts.montserrat(
                           color: Colors.white70,
                           fontSize: 11,
@@ -1545,6 +1807,7 @@ class AdService {
             TextButton(
               onPressed: () {
                 Navigator.pop(ctx, false);
+                if (!context.mounted) return;
                 Navigator.push(
                   context,
                   MaterialPageRoute(builder: (_) => const SubscriptionScreen()),
@@ -1603,9 +1866,16 @@ class AdService {
 
     // Rewarded se muestra por decisión explícita del usuario: no aplicar
     // el cooldown de anuncios automáticos (Interstitial/App Open).
-    if (_isFullScreenAdShowing) return;
-
-    final ad = await _ensureRewardedAdReady(context);
+    if (_isFullScreenAdShowing || _rewardedInFlight || _isRewardedInCooldown) {
+      return;
+    }
+    _rewardedInFlight = true;
+    final RewardedAd? ad;
+    try {
+      ad = await _ensureRewardedAdReady(context);
+    } finally {
+      _rewardedInFlight = false;
+    }
     if (!context.mounted) return;
 
     // Ejecutar el anuncio recompensado
@@ -1663,6 +1933,7 @@ class AdService {
         onAdDismissedFullScreenContent: (ad) async {
           ad.dispose();
           _markFullScreenClosed();
+          _markRewardedEnded();
           loadRewardedAd();
           adDismissed = true;
           if (userEarnedReward) {
@@ -1685,6 +1956,7 @@ class AdService {
         onAdFailedToShowFullScreenContent: (ad, _) {
           ad.dispose();
           _markFullScreenClosed();
+          _markRewardedEnded();
           loadRewardedAd();
           if (context.mounted) {
             final message = AppLocalizations.of(context)!.rewardVideoShowError;
@@ -1695,18 +1967,31 @@ class AdService {
         },
       );
 
-      ad.show(
-        onUserEarnedReward: (_, __) {
-          userEarnedReward = true;
-          // Persistimos de inmediato apenas se gana la recompensa, sin esperar
-          // a que se cierre el anuncio, para que nunca se pierda si el usuario
-          // cierra la app o si el callback llega después del cierre.
-          unawaited(ensureRewardSaved());
-          if (adDismissed) {
-            unawaited(completeUiAfterReward());
-          }
-        },
-      );
+      try {
+        await ad.show(
+          onUserEarnedReward: (_, __) {
+            userEarnedReward = true;
+            // Persistimos de inmediato apenas se gana la recompensa, sin esperar
+            // a que se cierre el anuncio, para que nunca se pierda si el usuario
+            // cierra la app o si el callback llega después del cierre.
+            unawaited(ensureRewardSaved());
+            if (adDismissed) {
+              unawaited(completeUiAfterReward());
+            }
+          },
+        );
+      } catch (_) {
+        ad.dispose();
+        _markFullScreenClosed();
+        _markRewardedEnded();
+        loadRewardedAd();
+        if (context.mounted) {
+          final message = AppLocalizations.of(context)!.rewardVideoShowError;
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            SnackBar(content: Text(message)),
+          );
+        }
+      }
     } else {
       loadRewardedAd();
       if (context.mounted) {
@@ -1726,12 +2011,22 @@ class AdService {
       await _showBackendRewarded(context: context, origin: 'regalo');
       return;
     }
-    if (_rewardUserId == null || _rewardUserId!.isEmpty) {
-      await _ensureAuthenticatedRewardUserId();
+    if (!rewardedEnabled ||
+        !context.mounted ||
+        _isFullScreenAdShowing ||
+        _rewardedInFlight ||
+        _isRewardedInCooldown) {
+      return;
     }
+    _rewardedInFlight = true;
+    final RewardedAd? ad;
+    try {
+      if (_rewardUserId == null || _rewardUserId!.isEmpty) {
+        await _ensureAuthenticatedRewardUserId();
+      }
+      if (!context.mounted) return;
 
-    if (isRewardBankFull) {
-      if (context.mounted) {
+      if (isRewardBankFull) {
         ScaffoldMessenger.maybeOf(context)?.showSnackBar(
           SnackBar(
             content: Text(
@@ -1739,15 +2034,13 @@ class AdService {
             ),
           ),
         );
+        return;
       }
-      return;
+
+      ad = await _ensureRewardedAdReady(context);
+    } finally {
+      _rewardedInFlight = false;
     }
-
-    // Los vídeos solicitados voluntariamente no tienen el cooldown de
-    // Interstitial/App Open; sólo se impide solapar dos pantallas completas.
-    if (!context.mounted || _isFullScreenAdShowing) return;
-
-    final ad = await _ensureRewardedAdReady(context);
     if (!context.mounted) return;
 
     if (ad == null) {
@@ -1795,6 +2088,7 @@ class AdService {
       onAdDismissedFullScreenContent: (ad) async {
         ad.dispose();
         _markFullScreenClosed();
+        _markRewardedEnded();
         loadRewardedAd();
         adDismissed = true;
 
@@ -1819,6 +2113,7 @@ class AdService {
       onAdFailedToShowFullScreenContent: (ad, _) {
         ad.dispose();
         _markFullScreenClosed();
+        _markRewardedEnded();
         loadRewardedAd();
         if (context.mounted) {
           ScaffoldMessenger.maybeOf(context)?.showSnackBar(
@@ -1832,15 +2127,31 @@ class AdService {
       },
     );
 
-    ad.show(
-      onUserEarnedReward: (_, __) {
-        userEarnedReward = true;
-        unawaited(ensureRewardSaved());
-        if (adDismissed) {
-          unawaited(completeUiAfterReward());
-        }
-      },
-    );
+    try {
+      await ad.show(
+        onUserEarnedReward: (_, __) {
+          userEarnedReward = true;
+          unawaited(ensureRewardSaved());
+          if (adDismissed) {
+            unawaited(completeUiAfterReward());
+          }
+        },
+      );
+    } catch (_) {
+      ad.dispose();
+      _markFullScreenClosed();
+      _markRewardedEnded();
+      loadRewardedAd();
+      if (context.mounted) {
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          SnackBar(
+            content: Text(
+              AppLocalizations.of(context)!.rewardVideoShowError,
+            ),
+          ),
+        );
+      }
+    }
   }
 
   /// Créditos y pases: la recompensa se confirma SOLO desde SSV.
@@ -1853,65 +2164,80 @@ class AdService {
     required String? featureKey,
     required VoidCallback onRewardGranted,
   }) async {
-    if (!context.mounted || _rewardedGateDialogOpen ||
-        _isFullScreenAdShowing || _backendRewardPreparing) {
-      return;
-    }
     if (isPremium) {
-      onRewardGranted();
+      if (context.mounted) onRewardGranted();
       return;
     }
-    if (int.tryParse(_rewardUserId ?? '') == null) {
-      if (!await _ensureBackendRewardIdentity() || !context.mounted) return;
-    }
-    bool hasAccess() => isRewardPassActive ||
-        (featureKey != null && isFeatureUnlocked(featureKey));
-    if (hasAccess()) {
-      onRewardGranted();
-      unawaited(refreshBackendRewardStatus());
+    if (!context.mounted ||
+        _rewardedGateDialogOpen ||
+        _isFullScreenAdShowing ||
+        _backendRewardPreparing ||
+        _isRewardedInCooldown) {
       return;
     }
+    // Bloqueo síncrono ANTES del primer await para evitar diálogos duplicados.
     _rewardedGateDialogOpen = true;
-    final accountRevision = _rewardAccountRevision;
-    final identity = _rewardUserId;
-    bool isCurrentUser() => _rewardAccountRevision == accountRevision &&
-        _rewardUserId == identity;
-    final navigator = Navigator.of(context, rootNavigator: true);
-    final text = RewardBackendTexts(Localizations.localeOf(context).languageCode);
-    final route = DialogRoute<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF1E1E1E),
-        title: Text(featureTitle, style: const TextStyle(color: Colors.white)),
-        content: Text('$featureActionDescription\n\n${text.featureInfo}',
-          style: const TextStyle(color: Colors.white70)),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false),
-            child: Text(AppLocalizations.of(ctx)!.cancelar)),
-          TextButton(onPressed: () => Navigator.pop(ctx, true),
-            child: Text(AppLocalizations.of(ctx)!.verVideo)),
-        ],
-      ),
-    );
-    void onStatusChanged() {
-      if (!navigator.mounted || !route.isActive) return;
-      if (!isCurrentUser()) {
-        navigator.removeRoute(route, false);
-      } else if (hasAccess()) {
-        // A confirmed pass/unlock can arrive while the prompt is open.
-        navigator.removeRoute(route, true);
-      }
-    }
-    rewardPassRevision.addListener(onStatusChanged);
+
     bool? accepted;
+    late final bool Function() isCurrentUser;
+    late final bool Function() hasAccess;
     try {
-      final answer = navigator.push(route);
-      // No network wait on the tap. Preload the ad while the user reads.
-      loadRewardedAd();
-      unawaited(refreshBackendRewardStatus());
-      accepted = await answer;
+      if (int.tryParse(_rewardUserId ?? '') == null) {
+        if (!await _ensureBackendRewardIdentity() || !context.mounted) return;
+      }
+      hasAccess = () =>
+          isRewardPassActive ||
+          (featureKey != null && isFeatureUnlocked(featureKey));
+      if (hasAccess()) {
+        onRewardGranted();
+        unawaited(refreshBackendRewardStatus());
+        return;
+      }
+      if (!rewardedEnabled) {
+        return;
+      }
+      final accountRevision = _rewardAccountRevision;
+      final identity = _rewardUserId;
+      isCurrentUser = () =>
+          _rewardAccountRevision == accountRevision &&
+          _rewardUserId == identity;
+      final navigator = Navigator.of(context, rootNavigator: true);
+      final text = RewardBackendTexts(Localizations.localeOf(context).languageCode);
+      final route = DialogRoute<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: const Color(0xFF1E1E1E),
+          title: Text(featureTitle, style: const TextStyle(color: Colors.white)),
+          content: Text('$featureActionDescription\n\n${text.featureInfo}',
+            style: const TextStyle(color: Colors.white70)),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false),
+              child: Text(AppLocalizations.of(ctx)!.cancelar)),
+            TextButton(onPressed: () => Navigator.pop(ctx, true),
+              child: Text(AppLocalizations.of(ctx)!.verVideo)),
+          ],
+        ),
+      );
+      void onStatusChanged() {
+        if (!navigator.mounted || !route.isActive) return;
+        if (!isCurrentUser()) {
+          navigator.removeRoute(route, false);
+        } else if (hasAccess()) {
+          // A confirmed pass/unlock can arrive while the prompt is open.
+          navigator.removeRoute(route, true);
+        }
+      }
+      rewardPassRevision.addListener(onStatusChanged);
+      try {
+        final answer = navigator.push(route);
+        // No network wait on the tap. Preload the ad while the user reads.
+        loadRewardedAd(resetRetries: true);
+        unawaited(refreshBackendRewardStatus());
+        accepted = await answer;
+      } finally {
+        rewardPassRevision.removeListener(onStatusChanged);
+      }
     } finally {
-      rewardPassRevision.removeListener(onStatusChanged);
       _rewardedGateDialogOpen = false;
     }
     if (!context.mounted || !isCurrentUser() || accepted != true) return;
@@ -1933,7 +2259,13 @@ class AdService {
     String? featureKey,
     VoidCallback? onVerified,
   }) async {
-    if (!context.mounted || _isFullScreenAdShowing || _backendRewardPreparing) return;
+    if (!rewardedEnabled ||
+        !context.mounted ||
+        _isFullScreenAdShowing ||
+        _backendRewardPreparing ||
+        _isRewardedInCooldown) {
+      return;
+    }
     _backendRewardPreparing = true;
     try {
       await _withRewardLoading(context, () => _prepareAndShowBackendRewarded(
@@ -1951,6 +2283,7 @@ class AdService {
     String? featureKey,
     VoidCallback? onVerified,
   }) async {
+    final callerRoute = ModalRoute.of(context);
     final lang = Localizations.localeOf(context).languageCode;
     final strings = RewardBackendTexts(lang);
     void message(String value) {
@@ -2021,7 +2354,13 @@ class AdService {
       message(strings.unavailable);
       return;
     }
-    if (!context.mounted || !isCurrentUser()) return;
+    if (!context.mounted || !isCurrentUser()) {
+      if (identical(_rewardedAd, ad)) {
+        _rewardedAd = null;
+      }
+      ad.dispose();
+      return;
+    }
     _rewardedAd = null;
     _isFullScreenAdShowing = true;
     final verification = RewardVerification(
@@ -2035,7 +2374,11 @@ class AdService {
       onPending: () => message(strings.verifying),
       onVerified: () {
         message(strings.confirmed);
-        if (origin == 'funcion' && context.mounted) onVerified?.call();
+        if (origin == 'funcion' &&
+            context.mounted &&
+            (callerRoute?.isCurrent ?? false)) {
+          onVerified?.call();
+        }
       },
     );
 
@@ -2043,16 +2386,20 @@ class AdService {
       onAdDismissedFullScreenContent: (shown) {
         shown.dispose();
         _markFullScreenClosed();
+        _markRewardedEnded();
         loadRewardedAd();
         verification.dismissed();
         // Some adapters deliver the reward callback just AFTER dismissal.
-        Timer(const Duration(milliseconds: 600), () {
+        _rewardedCancelHintTimer?.cancel();
+        _rewardedCancelHintTimer = Timer(const Duration(milliseconds: 600), () {
+          _rewardedCancelHintTimer = null;
           if (!verification.earned && isCurrentUser()) message(strings.canceled);
         });
       },
       onAdFailedToShowFullScreenContent: (shown, error) {
         shown.dispose();
         _markFullScreenClosed();
+        _markRewardedEnded();
         loadRewardedAd();
         debugPrint('[REWARDS] video no mostrado: $error');
         if (context.mounted) {
@@ -2067,6 +2414,7 @@ class AdService {
     } catch (e) {
       ad.dispose();
       _markFullScreenClosed();
+      _markRewardedEnded();
       loadRewardedAd();
       if (context.mounted) message(AppLocalizations.of(context)!.rewardVideoShowError);
     }
@@ -2081,8 +2429,14 @@ class AdService {
     _isInterstitialLoading = false;
     _rewardAccountRevision++;
     _backendStatusFuture = null;
+    _rewardedLoadRevision++;
     _rewardedRetryTimer?.cancel();
     _rewardedRetryTimer = null;
+    _rewardedRetryAttempt = 0;
+    _isRewardedLoading = false;
+    _rewardedInFlight = false;
+    _rewardedCancelHintTimer?.cancel();
+    _rewardedCancelHintTimer = null;
     _rewardPassExpiryTimer?.cancel();
     _rewardPassExpiryTimer = null;
     _interstitialAd?.dispose();
@@ -2094,5 +2448,37 @@ class AdService {
     _appOpenLoadedAt = null;
     _currentOnClosedCallback = null;
     _rewardedGateDialogOpen = false;
+  }
+
+  @visibleForTesting
+  void resetForTesting() {
+    dispose();
+    _isInitialized = false;
+    _canRequestAds = false;
+    _consentAttemptedThisLaunch = false;
+    _hasInitializedSessionClock = false;
+    _isPremiumUser = false;
+    _isSubscriptionStatusResolved = false;
+    _remoteAdConfig = null;
+    remoteConfigFetcher = null;
+    _initializationFuture = null;
+    _isFullScreenAdShowing = false;
+    _isAppOpenLoading = false;
+    _isRewardedLoading = false;
+    _rewardedRetryAttempt = 0;
+    _rewardedInFlight = false;
+    _lastRewardedEndedAt = null;
+    _rewardedCancelHintTimer?.cancel();
+    _rewardedCancelHintTimer = null;
+    _rewardedLoadCompleter = null;
+    _hasCompletedColdStart = false;
+    _appOpenEligible = false;
+    _appOpenShownThisSession = false;
+    _lastInterstitialShownAt = null;
+    _lastAnyFullScreenClosedAt = null;
+    _lastAppOpenShownAt = null;
+    _backgroundedAt = null;
+    _sessionInterstitialShownCount = 0;
+    _actionCounter = 0;
   }
 }

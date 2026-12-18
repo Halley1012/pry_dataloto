@@ -448,7 +448,9 @@ class _MisJugadasScreenState extends State<MisJugadasScreen> {
       return;
     }
 
-    final isPremium = context.read<SubscriptionProvider>().isSubscribed;
+    final subscription = context.read<SubscriptionProvider>();
+    if (!subscription.isSubscriptionStatusResolved) return;
+    final isPremium = subscription.isSubscribed;
 
     await AdService.instance.showRewardedFeatureGate(
       context: context,
@@ -519,7 +521,9 @@ class _MisJugadasScreenState extends State<MisJugadasScreen> {
       return;
     }
 
-    final isPremium = context.read<SubscriptionProvider>().isSubscribed;
+    final subscription = context.read<SubscriptionProvider>();
+    if (!subscription.isSubscriptionStatusResolved) return;
+    final isPremium = subscription.isSubscribed;
 
     await AdService.instance.showRewardedFeatureGate(
       context: context,
@@ -1671,9 +1675,10 @@ class _MisJugadasScreenState extends State<MisJugadasScreen> {
                         onPressed: () async {
                           Navigator.pop(ctx);
                           if (!mounted) return;
-                          final isPremium = context
-                              .read<SubscriptionProvider>()
-                              .isSubscribed;
+                          final subscription = context
+                              .read<SubscriptionProvider>();
+                          if (!subscription.isSubscriptionStatusResolved) return;
+                          final isPremium = subscription.isSubscribed;
 
                           await AdService.instance.showRewardedFeatureGate(
                             context: context,
@@ -1683,6 +1688,7 @@ class _MisJugadasScreenState extends State<MisJugadasScreen> {
                             featureActionDescription:
                                 l10n.compararEstadisticasVideoDescripcion,
                             onRewardGranted: () async {
+                              if (!mounted) return;
                               final Map<String, dynamic> jugadaComparacionData =
                                   {
                                     "id": id,
