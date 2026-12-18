@@ -1679,7 +1679,9 @@ class _ResultadosDashboardScreenState extends State<ResultadosDashboardScreen> {
       );
     }
 
-    final isPremium = context.read<SubscriptionProvider>().isSubscribed;
+    final subscription = context.read<SubscriptionProvider>();
+    if (!subscription.isSubscriptionStatusResolved) return;
+    final isPremium = subscription.isSubscribed;
     final l10n = AppLocalizations.of(context);
 
     AdService.instance.showRewardedFeatureGate(
